@@ -41,7 +41,6 @@ const WASTE_TYPES = [
     { name: "Ветошь промасленная", code: "4 28 111 00 20 4", danger: 4 }
 ];
 
-// Роли и их права доступа к вкладкам
 const ROLES = {
     'ses-head': { 
         name: 'Начальник СЭС', 
@@ -63,13 +62,12 @@ const ROLES = {
     }
 };
 
-// Глобальные переменные
 let currentUser = null;
 let allRecords = [];
 let limitsData = {};
 
 // ============================================
-// РАБОТА С INDEXEDDB (локальная база данных)
+// INDEXEDDB
 // ============================================
 
 let db;
@@ -81,9 +79,14 @@ function initDB() {
     return new Promise((resolve, reject) => {
         const request = indexedDB.open(DB_NAME, 1);
 
-        request.onerror = () => reject("Ошибка открытия БД");
+        request.onerror = () => {
+            console.error('❌ Ошибка открытия БД');
+            reject("Ошибка открытия БД");
+        };
+
         request.onsuccess = (event) => {
             db = event.target.result;
+            console.log('✅ База данных открыта');
             resolve(db);
         };
 
@@ -91,9 +94,11 @@ function initDB() {
             const database = event.target.result;
             if (!database.objectStoreNames.contains(STORE_RECORDS)) {
                 database.createObjectStore(STORE_RECORDS, { keyPath: "id", autoIncrement: true });
+                console.log('📦 Создана таблица wasteRecords');
             }
             if (!database.objectStoreNames.contains(STORE_LIMITS)) {
                 database.createObjectStore(STORE_LIMITS, { keyPath: "key" });
+                console.log('📦 Создана таблица limits');
             }
         };
     });
@@ -104,7 +109,10 @@ function dbAdd(storeName, data) {
         const tx = db.transaction([storeName], "readwrite");
         const store = tx.objectStore(storeName);
         const req = store.add(data);
-        req.onsuccess = () => resolve(req.result);
+        req.onsuccess = () => {
+            console.log(`✅ Добавлено в ${storeName}:`, req.result);
+            resolve(req.result);
+        };
         req.onerror = () => reject("Ошибка сохранения");
     });
 }
@@ -114,7 +122,10 @@ function dbPut(storeName, data) {
         const tx = db.transaction([storeName], "readwrite");
         const store = tx.objectStore(storeName);
         const req = store.put(data);
-        req.onsuccess = () => resolve();
+        req.onsuccess = () => {
+            console.log(`✅ Обновлено в ${storeName}:`, data.key);
+            resolve();
+        };
         req.onerror = () => reject("Ошибка сохранения");
     });
 }
@@ -124,7 +135,10 @@ function dbGetAll(storeName) {
         const tx = db.transaction([storeName], "readonly");
         const store = tx.objectStore(storeName);
         const req = store.getAll();
-        req.onsuccess = () => resolve(req.result);
+        req.onsuccess = () => {
+            console.log(`📋 Загружено из ${storeName}:`, req.result.length, 'записей');
+            resolve(req.result);
+        };
         req.onerror = () => reject("Ошибка чтения");
     });
 }
@@ -140,10 +154,136 @@ function dbDelete(storeName, id) {
 }
 
 // ============================================
-// АВТОРИЗАЦИЯ (ролевая модель)
+// ЗАГРУЗКА ДАННЫХ
 // ============================================
 
-document.getElementById('login-form').addEventListener('submit', async (e) => {
+async function loadAllData() {
+    console.log('🔄 Загрузка данных...');
+    try {
+        allRecords = await dbGetAll(STORE_RECORDS);
+        allRecords.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+        console.log('📊 Записей об отходах:', allRecords.length);
+
+        const limitsArr = await dbGetAll(STORE_LIMITS);
+        limitsData = {};
+        limitsArr.forEach(l => { 
+            limitsData[l.key] = l; 
+        });
+        console.log('📊 Лимитов установлено:', Object.keys(limitsData).length);
+    } catch (err) {
+        console.error('❌ Ошибка загрузки:', err);
+    }
+}
+
+// ============================================
+// АВТОРИЗАЦИЯ
+// ============================================
+
+document.addEventListener('DOMContentLoaded', () => {
+    console.log('🚀 DOM загружен, инициализация приложения...');
+    initApp();
+});
+
+async function initApp() {
+    try {
+        await initDB();
+        setupEventListeners();
+        await autoLogin();
+    } catch (e) {
+        console.error('❌ Ошибка инициализации:', e);
+        alert('Ошибка запуска приложения: ' + e);
+    }
+}
+
+function setupEventListeners() {
+    console.log('🔧 Настройка обработчиков событий...');
+
+    // Форма входа
+    const loginForm = document.getElementById('login-form');
+    if (loginForm) {
+        loginForm.addEventListener('submit', handleLogin);
+        console.log('✅ Обработчик формы входа привязан');
+    }
+
+    // Кнопка выхода
+    const logoutBtn = document.getElementById('logout-btn');
+    if (logoutBtn) {
+        logoutBtn.addEventListener('click', handleLogout);
+        console.log('✅ Обработчик кнопки выхода привязан');
+    }
+
+    // Вкладки
+    document.querySelectorAll('.tab-btn[data-tab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const tabName = btn.dataset.tab;
+            console.log('📑 Переключение на вкладку:', tabName);
+            switchTab(tabName);
+        });
+    });
+
+    // Форма учёта отходов
+    const wasteForm = document.getElementById('waste-form');
+    if (wasteForm) {
+        wasteForm.addEventListener('submit', handleWasteFormSubmit);
+        console.log('✅ Обработчик формы учёта привязан');
+    }
+
+    // Форма установки лимитов
+    const limitForm = document.getElementById('set-limit-form');
+    if (limitForm) {
+        limitForm.addEventListener('submit', handleLimitFormSubmit);
+        console.log('✅ Обработчик формы лимитов привязан');
+    }
+
+    // Фильтры журнала
+    const filterSes = document.getElementById('filter-ses');
+    const filterYear = document.getElementById('filter-year');
+    if (filterSes) filterSes.addEventListener('change', renderList);
+    if (filterYear) filterYear.addEventListener('change', renderList);
+
+    // Экспорт в Excel
+    const exportExcelBtn = document.getElementById('export-excel');
+    if (exportExcelBtn) {
+        exportExcelBtn.addEventListener('click', exportJournalToExcel);
+        console.log('✅ Обработчик экспорта журнала привязан');
+    }
+
+    // Кнопки отчётов №227
+    document.querySelectorAll('.btn-report').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const reportType = btn.dataset.report;
+            console.log('📄 Генерация отчёта:', reportType);
+            generateReport(reportType);
+        });
+    });
+
+    // Кнопки формы 2-ТП
+    const generate2tpBtn = document.getElementById('generate-2tp');
+    const export2tpBtn = document.getElementById('export-2tp');
+    if (generate2tpBtn) {
+        generate2tpBtn.addEventListener('click', generate2TP);
+        console.log('✅ Обработчик генерации 2-ТП привязан');
+    }
+    if (export2tpBtn) {
+        export2tpBtn.addEventListener('click', export2TP);
+        console.log('✅ Обработчик экспорта 2-ТП привязан');
+    }
+
+    // Статус онлайн/оффлайн
+    window.addEventListener('online', updateOnlineStatus);
+    window.addEventListener('offline', updateOnlineStatus);
+
+    // Service Worker
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('sw.js')
+            .then(() => console.log('✅ Service Worker зарегистрирован'))
+            .catch(err => console.error('❌ Ошибка SW:', err));
+    }
+
+    console.log('✅ Все обработчики событий настроены');
+}
+
+async function handleLogin(e) {
     e.preventDefault();
     const user = document.getElementById('login-user').value.trim();
     const role = document.getElementById('login-role').value;
@@ -155,21 +295,31 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
     }
 
     currentUser = { user, role, ses };
-    // Сохраняем в localStorage для удобства
     localStorage.setItem('currentUser', JSON.stringify(currentUser));
 
     await loadAllData();
     showApp();
-});
+}
 
-document.getElementById('logout-btn').addEventListener('click', () => {
+function handleLogout() {
     currentUser = null;
     localStorage.removeItem('currentUser');
     document.getElementById('app-screen').style.display = 'none';
     document.getElementById('login-screen').style.display = 'flex';
-});
+}
+
+async function autoLogin() {
+    const saved = localStorage.getItem('currentUser');
+    if (saved) {
+        console.log('🔑 Авто-вход:', saved);
+        currentUser = JSON.parse(saved);
+        await loadAllData();
+        showApp();
+    }
+}
 
 function showApp() {
+    console.log('👤 Пользователь:', currentUser);
     document.getElementById('login-screen').style.display = 'none';
     document.getElementById('app-screen').style.display = 'block';
 
@@ -177,7 +327,7 @@ function showApp() {
     document.getElementById('user-info').innerHTML = 
         `<strong>${role.name}</strong><br>${currentUser.ses === 'all' ? 'Все объекты' : currentUser.ses}`;
 
-    // Показываем/скрываем вкладки по роли
+    // Показываем/скрываем вкладки
     document.querySelectorAll('.tab-btn[data-tab]').forEach(btn => {
         const tabName = btn.dataset.tab;
         if (role.tabs.includes(tabName)) {
@@ -197,62 +347,52 @@ function showApp() {
 
     document.getElementById('waste-date').valueAsDate = new Date();
 
-    setupTabs();
-    renderLimitsAdmin();
-}
-
-// Авто-вход, если уже были в системе
-async function autoLogin() {
-    const saved = localStorage.getItem('currentUser');
-    if (saved) {
-        currentUser = JSON.parse(saved);
-        await initDB();
-        await loadAllData();
-        showApp();
-    }
-}
-
-// ============================================
-// ЗАГРУЗКА ДАННЫХ
-// ============================================
-
-async function loadAllData() {
-    allRecords = await dbGetAll(STORE_RECORDS);
-    allRecords.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-
-    const limitsArr = await dbGetAll(STORE_LIMITS);
-    limitsData = {};
-    limitsArr.forEach(l => { limitsData[l.key] = l; });
+    updateOnlineStatus();
+    switchTab('form');
 }
 
 // ============================================
 // ВКЛАДКИ
 // ============================================
 
-function setupTabs() {
-    document.querySelectorAll('.tab-btn[data-tab]').forEach(btn => {
-        btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-    });
-    switchTab('form');
-}
-
 function switchTab(tabName) {
+    console.log('📑 Переключение на вкладку:', tabName);
+    
     document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-    document.getElementById(`tab-${tabName}`).classList.add('active');
+    
+    const tabContent = document.getElementById(`tab-${tabName}`);
+    if (tabContent) {
+        tabContent.classList.add('active');
+        console.log('✅ Вкладка отображена:', tabName);
+    } else {
+        console.error('❌ Вкладка не найдена:', tabName);
+    }
+
     const activeBtn = document.querySelector(`.tab-btn[data-tab="${tabName}"]`);
     if (activeBtn) activeBtn.classList.add('active');
 
-    if (tabName === 'list') renderList();
-    if (tabName === 'limits') renderLimitsDashboard();
-    if (tabName === 'admin') renderLimitsAdmin();
+    // Вызываем рендеринг для соответствующих вкладок
+    if (tabName === 'list') {
+        console.log('📋 Рендер журнала...');
+        renderList();
+    }
+    if (tabName === 'limits') {
+        console.log('⚠️ Рендер дашборда лимитов...');
+        renderLimitsDashboard();
+    }
+    if (tabName === 'admin') {
+        console.log('⚙️ Рендер админки лимитов...');
+        renderLimitsAdmin();
+    }
+    // Для reports и 2tp рендеринг происходит при клике на кнопки
 }
 
 // ============================================
-// СОХРАНЕНИЕ ОПЕРАЦИИ С КОНТРОЛЕМ ЛИМИТОВ
+// ФОРМА УЧЁТА ОТХОДОВ
 // ============================================
 
-document.getElementById('waste-form').addEventListener('submit', async (e) => {
+async function handleWasteFormSubmit(e) {
     e.preventDefault();
 
     const sesName = document.getElementById('ses-name').value;
@@ -267,7 +407,7 @@ document.getElementById('waste-form').addEventListener('submit', async (e) => {
         return;
     }
 
-    // КОНТРОЛЬ ЛИМИТОВ для образования отходов
+    // Контроль лимитов
     if (operation === 'formation') {
         const limitKey = `${sesName}_${wasteType.danger}`;
         const limit = limitsData[limitKey];
@@ -285,18 +425,17 @@ document.getElementById('waste-form').addEventListener('submit', async (e) => {
                 warningBox.innerHTML = 
                     `🚫 <strong>ОПЕРАЦИЯ ЗАБЛОКИРОВАНА!</strong><br>` +
                     `Превышение лимита НООЛР для ${sesName} (${wasteType.danger} класс).<br>` +
-                    `Лимит: ${limit.value.toFixed(4)} т | Факт с учётом операции: ${newTotal.toFixed(4)} т (${percent.toFixed(1)}%).<br>` +
-                    `Необходимо получить сверхлимитное разрешение или организовать вывоз.`;
+                    `Лимит: ${limit.value.toFixed(4)} т | Факт: ${newTotal.toFixed(4)} т (${percent.toFixed(1)}%).`;
                 warningBox.style.display = 'block';
-                return; // БЛОКИРУЕМ сохранение
+                console.log('🚫 Операция заблокирована: превышение лимита');
+                return;
             } else if (percent >= 80) {
                 warningBox.className = 'warning-box warning';
                 warningBox.innerHTML = 
-                    `⚠️ <strong>ВНИМАНИЕ! Критическое использование лимита.</strong><br>` +
-                    `Использовано ${percent.toFixed(1)}% лимита НООЛР.<br>` +
-                    `Лимит: ${limit.value.toFixed(4)} т | Факт: ${newTotal.toFixed(4)} т.<br>` +
-                    `Рекомендуется ускорить передачу отходов подрядчику.`;
+                    `⚠️ <strong>ВНИМАНИЕ!</strong> Использовано ${percent.toFixed(1)}% лимита.<br>` +
+                    `Лимит: ${limit.value.toFixed(4)} т | Факт: ${newTotal.toFixed(4)} т.`;
                 warningBox.style.display = 'block';
+                console.log('⚠️ Предупреждение: 80% лимита');
             } else {
                 warningBox.style.display = 'none';
             }
@@ -331,9 +470,8 @@ document.getElementById('waste-form').addEventListener('submit', async (e) => {
     } catch (err) {
         alert('❌ Ошибка: ' + err);
     }
-});
+}
 
-// Подсчёт суммы по СЭС + классу за год
 function getCurrentTotal(sesName, wasteClass, year) {
     return allRecords
         .filter(r => r.sesName === sesName && 
@@ -344,7 +482,7 @@ function getCurrentTotal(sesName, wasteClass, year) {
 }
 
 // ============================================
-// ЖУРНАЛ ОПЕРАЦИЙ
+// ЖУРНАЛ
 // ============================================
 
 function renderList() {
@@ -363,7 +501,7 @@ function renderList() {
     countEl.textContent = filtered.length;
 
     if (filtered.length === 0) {
-        list.innerHTML = '<div style="text-align:center;color:#999;padding:20px;">Нет записей по выбранным фильтрам</div>';
+        list.innerHTML = '<div style="text-align:center;color:#999;padding:20px;">Нет записей</div>';
         return;
     }
 
@@ -377,13 +515,13 @@ function renderList() {
 
     list.innerHTML = filtered.map(r => `
         <div class="waste-item">
-            <div class="title">${r.sesName} — ${operationNames[r.operation] || r.operation}</div>
+            <div class="title">${r.sesName} — ${operationNames[r.operation]}</div>
             <div class="details">
                 <strong>${r.wasteTypeName}</strong><br>
-                ФККО: ${r.wasteCode} | ${r.wasteClass} класс опасности<br>
+                ФККО: ${r.wasteCode} | ${r.wasteClass} класс<br>
                 📦 ${r.amount.toFixed(4)} т | 📅 ${r.date}<br>
                 📍 ${r.place || '—'} ${r.doc ? '| 📄 ' + r.doc : ''}<br>
-                👤 ${r.createdBy || '—'}
+                👤 ${r.createdBy}
             </div>
             ${role.canDelete ? 
                 `<button class="delete-btn" onclick="deleteRecord(${r.id})">🗑 Удалить</button>` : ''}
@@ -392,7 +530,7 @@ function renderList() {
 }
 
 async function deleteRecord(id) {
-    if (!confirm('Удалить запись? Это действие нельзя отменить.')) return;
+    if (!confirm('Удалить запись?')) return;
     try {
         await dbDelete(STORE_RECORDS, id);
         await loadAllData();
@@ -403,14 +541,11 @@ async function deleteRecord(id) {
 }
 window.deleteRecord = deleteRecord;
 
-document.getElementById('filter-ses').addEventListener('change', renderList);
-document.getElementById('filter-year').addEventListener('change', renderList);
-
 // ============================================
-// ЭКСПОРТ В EXCEL
+// ЭКСПОРТ ЖУРНАЛА В EXCEL
 // ============================================
 
-document.getElementById('export-excel').addEventListener('click', () => {
+function exportJournalToExcel() {
     const filterSes = document.getElementById('filter-ses').value;
     const filterYear = document.getElementById('filter-year').value;
 
@@ -429,48 +564,50 @@ document.getElementById('export-excel').addEventListener('click', () => {
 
     const exportData = data.map(r => ({
         'Дата': r.date,
-        'СЭС (объект НВОС)': r.sesName,
-        'Операция': operationNames[r.operation] || r.operation,
-        'Наименование отхода': r.wasteTypeName,
+        'СЭС': r.sesName,
+        'Операция': operationNames[r.operation],
+        'Вид отхода': r.wasteTypeName,
         'Код ФККО': r.wasteCode,
-        'Класс опасности': r.wasteClass,
+        'Класс': r.wasteClass,
         'Количество (т)': Number(r.amount.toFixed(4)),
         'Площадка/Подрядчик': r.place || '',
-        'Документ-основание': r.doc || '',
+        'Документ': r.doc || '',
         'Комментарий': r.comment || '',
-        'Внёс': r.createdBy || ''
+        'Внёс': r.createdBy
     }));
 
     const ws = XLSX.utils.json_to_sheet(exportData);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Журнал операций');
+    XLSX.utils.book_append_sheet(wb, ws, 'Журнал');
+    ws['!cols'] = [{wch:12}, {wch:38}, {wch:14}, {wch:45}, {wch:22}, {wch:8}, {wch:12}, {wch:28}, {wch:18}, {wch:30}, {wch:15}];
 
-    ws['!cols'] = [
-        {wch:12}, {wch:38}, {wch:14}, {wch:45}, {wch:22}, {wch:10}, 
-        {wch:12}, {wch:28}, {wch:18}, {wch:30}, {wch:15}
-    ];
-
-    const filename = `Журнал_отходов_${filterYear || 'все'}_${currentUser.user}_${new Date().toISOString().split('T')[0]}.xlsx`;
-    XLSX.writeFile(wb, filename);
-});
+    XLSX.writeFile(wb, `Журнал_${filterYear || 'все'}_${currentUser.user}_${new Date().toISOString().split('T')[0]}.xlsx`);
+}
 
 // ============================================
-// ДАШБОРД ЛИМИТОВ НООЛР
+// ДАШБОРД ЛИМИТОВ
 // ============================================
 
 function renderLimitsDashboard() {
+    console.log('📊 Рендер дашборда лимитов...');
     const dashboard = document.getElementById('limits-dashboard');
-    const year = parseInt(document.getElementById('limits-year').value);
-
-    const limitKeys = Object.keys(limitsData);
-    if (limitKeys.length === 0) {
-        dashboard.innerHTML = '<p style="color:#999;padding:20px;">Лимиты НООЛР не установлены. Перейдите во вкладку "⚙️ Лимиты/Польз." для добавления.</p>';
+    if (!dashboard) {
+        console.error('❌ Элемент #limits-dashboard не найден');
         return;
     }
 
-    let html = '<p style="font-size:13px;color:#666;margin-bottom:12px;">Данные нарастающим итогом с 01.01.' + year + '</p>';
+    const year = parseInt(document.getElementById('limits-year').value);
+    const limitKeys = Object.keys(limitsData);
 
-    // Группируем по СЭС
+    console.log('📊 Лимитов в базе:', limitKeys.length);
+
+    if (limitKeys.length === 0) {
+        dashboard.innerHTML = '<p style="color:#999;padding:20px;">Лимиты не установлены. Перейдите во вкладку "⚙️ Лимиты/Польз." для добавления.</p>';
+        return;
+    }
+
+    let html = '<p style="font-size:13px;color:#666;margin-bottom:12px;">Данные за ' + year + ' год (нарастающий итог)</p>';
+
     const bySes = {};
     limitKeys.forEach(key => {
         const [sesName, classNum] = key.split('_');
@@ -479,7 +616,6 @@ function renderLimitsDashboard() {
     });
 
     Object.keys(bySes).sort().forEach(sesName => {
-        // Фильтр по СЭС пользователя
         if (currentUser.ses !== 'all' && sesName !== currentUser.ses) return;
 
         html += `<h3 style="margin-top:16px;">${sesName}</h3>`;
@@ -498,7 +634,7 @@ function renderLimitsDashboard() {
             html += `
                 <div class="limit-card">
                     <div class="limit-info">
-                        <span><strong>${item.class} класс опасности</strong> ${statusText}</span>
+                        <span><strong>${item.class} класс</strong> ${statusText}</span>
                         <span>${current.toFixed(4)} / ${item.limit.value.toFixed(4)} т</span>
                     </div>
                     <div class="limit-bar">
@@ -512,15 +648,14 @@ function renderLimitsDashboard() {
     });
 
     dashboard.innerHTML = html;
+    console.log('✅ Дашборд лимитов отрендерен');
 }
-
-document.getElementById('limits-year').addEventListener('change', renderLimitsDashboard);
 
 // ============================================
 // АДМИН: УПРАВЛЕНИЕ ЛИМИТАМИ
 // ============================================
 
-document.getElementById('set-limit-form').addEventListener('submit', async (e) => {
+async function handleLimitFormSubmit(e) {
     e.preventDefault();
 
     if (!ROLES[currentUser.role].canEditLimits) {
@@ -532,6 +667,8 @@ document.getElementById('set-limit-form').addEventListener('submit', async (e) =
     const cls = document.getElementById('limit-class').value;
     const value = parseFloat(document.getElementById('limit-value').value);
     const key = `${ses}_${cls}`;
+
+    console.log('💾 Сохранение лимита:', key, value);
 
     try {
         await dbPut(STORE_LIMITS, {
@@ -549,11 +686,18 @@ document.getElementById('set-limit-form').addEventListener('submit', async (e) =
     } catch (err) {
         alert('Ошибка: ' + err);
     }
-});
+}
 
 function renderLimitsAdmin() {
+    console.log('⚙️ Рендер админки лимитов...');
     const list = document.getElementById('limits-list-admin');
+    if (!list) {
+        console.error('❌ Элемент #limits-list-admin не найден');
+        return;
+    }
+
     const keys = Object.keys(limitsData).sort();
+    console.log('⚙️ Лимитов для отображения:', keys.length);
 
     if (keys.length === 0) {
         list.innerHTML = '<p style="color:#999;">Лимиты не установлены</p>';
@@ -570,10 +714,11 @@ function renderLimitsAdmin() {
             </div>
         `;
     }).join('');
+    console.log('✅ Админка лимитов отрендерена');
 }
 
 async function deleteLimit(key) {
-    if (!confirm('Удалить этот лимит?')) return;
+    if (!confirm('Удалить лимит?')) return;
     try {
         await dbDelete(STORE_LIMITS, key);
         delete limitsData[key];
@@ -585,78 +730,69 @@ async function deleteLimit(key) {
 window.deleteLimit = deleteLimit;
 
 // ============================================
-// ОТЧЁТЫ ПО ПРИКАЗУ №227 (Приложения 1-4)
+// ОТЧЁТЫ №227
 // ============================================
 
-document.querySelectorAll('.btn-report').forEach(btn => {
-    btn.addEventListener('click', () => {
-        const reportType = btn.dataset.report;
-        generateReport(reportType);
-    });
-});
-
 function generateReport(type) {
+    console.log('📄 Генерация отчёта:', type);
     const year = parseInt(document.getElementById('report-year').value);
+    const reportContent = document.getElementById('report-content');
+
+    if (!reportContent) {
+        console.error('❌ Элемент #report-content не найден');
+        return;
+    }
 
     const filtered = allRecords.filter(r => 
         r.year === year && 
         (currentUser.ses === 'all' || r.sesName === currentUser.ses)
     );
 
+    console.log('📄 Записей для отчёта:', filtered.length);
+
     let html = '';
-    let filename = '';
     let exportData = [];
+    let filename = '';
 
     if (type === 'app1') {
-        // Приложение 1: Перечень образующихся видов отходов
         const grouped = {};
         filtered.forEach(r => {
-            if (!grouped[r.wasteCode]) {
-                grouped[r.wasteCode] = r;
-            }
+            if (!grouped[r.wasteCode]) grouped[r.wasteCode] = r;
         });
 
-        html = '<h3>Приложение №1 — Перечень образующихся видов отходов</h3>';
+        html = '<h3>Приложение №1 — Перечень видов отходов</h3>';
         html += '<p style="font-size:13px;color:#666;">за ' + year + ' год</p>';
         html += '<div class="report-table-wrapper"><table class="tp-table"><thead><tr>';
-        html += '<th>№</th><th>Наименование вида отхода</th><th>Код ФККО</th><th>Класс опасности</th>';
+        html += '<th>№</th><th>Наименование</th><th>Код ФККО</th><th>Класс</th>';
         html += '</tr></thead><tbody>';
 
         let idx = 1;
         Object.values(grouped).forEach(r => {
-            html += `<tr><td>${idx++}</td><td class="name-cell">${r.wasteTypeName}</td><td>${r.wasteCode}</td><td>${r.wasteClass}</td></tr>`;
-            exportData.push({
-                '№': idx - 1,
-                'Наименование': r.wasteTypeName,
-                'Код ФККО': r.wasteCode,
-                'Класс опасности': r.wasteClass
-            });
+            html += `<tr><td>${idx}</td><td class="name-cell">${r.wasteTypeName}</td><td>${r.wasteCode}</td><td>${r.wasteClass}</td></tr>`;
+            exportData.push({ '№': idx, 'Наименование': r.wasteTypeName, 'Код ФККО': r.wasteCode, 'Класс': r.wasteClass });
+            idx++;
         });
 
         html += '</tbody></table></div>';
-        filename = `Приложение1_Перечень_${year}.xlsx`;
+        filename = `Приложение1_${year}.xlsx`;
 
     } else if (type === 'app2') {
-        // Приложение 2: Обобщённые данные
         const grouped = {};
         filtered.forEach(r => {
             const key = r.wasteCode;
             if (!grouped[key]) {
-                grouped[key] = { 
-                    name: r.wasteTypeName, code: r.wasteCode, class: r.wasteClass,
-                    formed: 0, transferred: 0, received: 0 
-                };
+                grouped[key] = { name: r.wasteTypeName, code: r.wasteCode, class: r.wasteClass, formed: 0, transferred: 0, received: 0 };
             }
             if (r.operation === 'formation') grouped[key].formed += r.amount;
             if (r.operation === 'transfer') grouped[key].transferred += r.amount;
             if (r.operation === 'received') grouped[key].received += r.amount;
         });
 
-        html = '<h3>Приложение №2 — Обобщённые данные учёта в области обращения с отходами</h3>';
-        html += '<p style="font-size:13px;color:#666;">за ' + year + ' год (нарастающий итог)</p>';
+        html = '<h3>Приложение №2 — Обобщённые данные</h3>';
+        html += '<p style="font-size:13px;color:#666;">за ' + year + ' год</p>';
         html += '<div class="report-table-wrapper"><table class="tp-table"><thead><tr>';
         html += '<th>№</th><th>Наименование</th><th>Код ФККО</th><th>Класс</th>';
-        html += '<th>Образовано (т)</th><th>Передано (т)</th><th>Получено (т)</th><th>Остаток (т)</th>';
+        html += '<th>Образовано</th><th>Передано</th><th>Получено</th><th>Остаток</th>';
         html += '</tr></thead><tbody>';
 
         let totalFormed = 0, totalTransferred = 0, totalReceived = 0;
@@ -666,16 +802,13 @@ function generateReport(type) {
             totalFormed += r.formed;
             totalTransferred += r.transferred;
             totalReceived += r.received;
-            html += `<tr><td>${idx++}</td><td class="name-cell">${r.name}</td><td>${r.code}</td><td>${r.class}</td>`;
+            html += `<tr><td>${idx}</td><td class="name-cell">${r.name}</td><td>${r.code}</td><td>${r.class}</td>`;
             html += `<td class="number">${r.formed.toFixed(4)}</td><td class="number">${r.transferred.toFixed(4)}</td>`;
             html += `<td class="number">${r.received.toFixed(4)}</td><td class="number"><strong>${remainder.toFixed(4)}</strong></td></tr>`;
-            exportData.push({
-                '№': idx - 1, 'Наименование': r.name, 'Код ФККО': r.code, 'Класс': r.class,
-                'Образовано (т)': Number(r.formed.toFixed(4)),
-                'Передано (т)': Number(r.transferred.toFixed(4)),
-                'Получено (т)': Number(r.received.toFixed(4)),
-                'Остаток (т)': Number(remainder.toFixed(4))
-            });
+            exportData.push({ '№': idx, 'Наименование': r.name, 'Код ФККО': r.code, 'Класс': r.class,
+                'Образовано': Number(r.formed.toFixed(4)), 'Передано': Number(r.transferred.toFixed(4)),
+                'Получено': Number(r.received.toFixed(4)), 'Остаток': Number(remainder.toFixed(4)) });
+            idx++;
         });
 
         const totalRemainder = totalFormed - totalTransferred + totalReceived;
@@ -683,16 +816,15 @@ function generateReport(type) {
         html += `<td class="number">${totalFormed.toFixed(4)}</td><td class="number">${totalTransferred.toFixed(4)}</td>`;
         html += `<td class="number">${totalReceived.toFixed(4)}</td><td class="number">${totalRemainder.toFixed(4)}</td></tr>`;
         html += '</tbody></table></div>';
-        filename = `Приложение2_Обобщённые_${year}.xlsx`;
+        filename = `Приложение2_${year}.xlsx`;
 
     } else if (type === 'app3') {
-        // Приложение 3: Переданные отходы
         const transfers = filtered.filter(r => r.operation === 'transfer');
-        html = '<h3>Приложение №3 — Данные учёта переданных другим лицам отходов</h3>';
+        html = '<h3>Приложение №3 — Переданные отходы</h3>';
         html += '<p style="font-size:13px;color:#666;">за ' + year + ' год</p>';
         html += '<div class="report-table-wrapper"><table class="tp-table"><thead><tr>';
         html += '<th>№</th><th>Дата</th><th>СЭС</th><th>Наименование</th><th>Код ФККО</th><th>Класс</th>';
-        html += '<th>Количество (т)</th><th>Подрядчик</th><th>Документ</th>';
+        html += '<th>Количество</th><th>Подрядчик</th><th>Документ</th>';
         html += '</tr></thead><tbody>';
 
         let total = 0;
@@ -701,26 +833,22 @@ function generateReport(type) {
             html += `<tr><td>${i+1}</td><td>${r.date}</td><td>${r.sesName}</td><td class="name-cell">${r.wasteTypeName}</td>`;
             html += `<td>${r.wasteCode}</td><td>${r.wasteClass}</td><td class="number">${r.amount.toFixed(4)}</td>`;
             html += `<td>${r.place || '—'}</td><td>${r.doc || '—'}</td></tr>`;
-            exportData.push({
-                '№': i+1, 'Дата': r.date, 'СЭС': r.sesName, 'Наименование': r.wasteTypeName,
-                'Код ФККО': r.wasteCode, 'Класс': r.wasteClass,
-                'Количество (т)': Number(r.amount.toFixed(4)),
-                'Подрядчик': r.place || '', 'Документ': r.doc || ''
-            });
+            exportData.push({ '№': i+1, 'Дата': r.date, 'СЭС': r.sesName, 'Наименование': r.wasteTypeName,
+                'Код ФККО': r.wasteCode, 'Класс': r.wasteClass, 'Количество': Number(r.amount.toFixed(4)),
+                'Подрядчик': r.place || '', 'Документ': r.doc || '' });
         });
 
         html += `<tr class="total-row"><td colspan="6">ИТОГО</td><td class="number">${total.toFixed(4)}</td><td colspan="2"></td></tr>`;
         html += '</tbody></table></div>';
-        filename = `Приложение3_Переданные_${year}.xlsx`;
+        filename = `Приложение3_${year}.xlsx`;
 
     } else if (type === 'app4') {
-        // Приложение 4: Полученные отходы
         const received = filtered.filter(r => r.operation === 'received');
-        html = '<h3>Приложение №4 — Данные учёта полученных от других лиц отходов</h3>';
+        html = '<h3>Приложение №4 — Полученные отходы</h3>';
         html += '<p style="font-size:13px;color:#666;">за ' + year + ' год</p>';
         html += '<div class="report-table-wrapper"><table class="tp-table"><thead><tr>';
         html += '<th>№</th><th>Дата</th><th>СЭС</th><th>Наименование</th><th>Код ФККО</th><th>Класс</th>';
-        html += '<th>Количество (т)</th><th>От кого</th><th>Документ</th>';
+        html += '<th>Количество</th><th>От кого</th><th>Документ</th>';
         html += '</tr></thead><tbody>';
 
         let total = 0;
@@ -729,28 +857,24 @@ function generateReport(type) {
             html += `<tr><td>${i+1}</td><td>${r.date}</td><td>${r.sesName}</td><td class="name-cell">${r.wasteTypeName}</td>`;
             html += `<td>${r.wasteCode}</td><td>${r.wasteClass}</td><td class="number">${r.amount.toFixed(4)}</td>`;
             html += `<td>${r.place || '—'}</td><td>${r.doc || '—'}</td></tr>`;
-            exportData.push({
-                '№': i+1, 'Дата': r.date, 'СЭС': r.sesName, 'Наименование': r.wasteTypeName,
-                'Код ФККО': r.wasteCode, 'Класс': r.wasteClass,
-                'Количество (т)': Number(r.amount.toFixed(4)),
-                'От кого': r.place || '', 'Документ': r.doc || ''
-            });
+            exportData.push({ '№': i+1, 'Дата': r.date, 'СЭС': r.sesName, 'Наименование': r.wasteTypeName,
+                'Код ФККО': r.wasteCode, 'Класс': r.wasteClass, 'Количество': Number(r.amount.toFixed(4)),
+                'От кого': r.place || '', 'Документ': r.doc || '' });
         });
 
         html += `<tr class="total-row"><td colspan="6">ИТОГО</td><td class="number">${total.toFixed(4)}</td><td colspan="2"></td></tr>`;
         html += '</tbody></table></div>';
-        filename = `Приложение4_Полученные_${year}.xlsx`;
+        filename = `Приложение4_${year}.xlsx`;
     }
 
-    document.getElementById('report-content').innerHTML = html + 
-        `<button class="btn-secondary" onclick="downloadReport('${filename}', ${JSON.stringify(exportData).replace(/"/g, '&quot;')})">📥 Скачать Excel</button>`;
-
-    // Сохраняем данные для экспорта
+    html += `<button class="btn-secondary" onclick="downloadReport('${filename}')">📥 Скачать Excel</button>`;
+    reportContent.innerHTML = html;
     window._lastExportData = exportData;
     window._lastExportFilename = filename;
+    console.log('✅ Отчёт сгенерирован');
 }
 
-function downloadReport(filename, data) {
+function downloadReport(filename) {
     if (!window._lastExportData || window._lastExportData.length === 0) {
         alert('Нет данных для экспорта');
         return;
@@ -763,20 +887,21 @@ function downloadReport(filename, data) {
 window.downloadReport = downloadReport;
 
 // ============================================
-// ФОРМА 2-ТП (ОТХОДЫ) С НАРАСТАЮЩИМ ИТОГОМ
+// ФОРМА 2-ТП
 // ============================================
 
-document.getElementById('generate-2tp').addEventListener('click', generate2TP);
-document.getElementById('export-2tp').addEventListener('click', export2TP);
-
-let current2TPData = [];
-
 function generate2TP() {
+    console.log('📑 Генерация 2-ТП...');
     const year = parseInt(document.getElementById('tp-year').value);
     const period = document.getElementById('tp-period').value;
     const filterSes = document.getElementById('tp-ses').value;
+    const tp2Content = document.getElementById('tp2-content');
 
-    // Определяем конечную дату периода (нарастающий итог с начала года)
+    if (!tp2Content) {
+        console.error('❌ Элемент #tp2-content не найден');
+        return;
+    }
+
     const periodEndDates = {
         'q2': `${year}-03-31`,
         'q3': `${year}-06-30`,
@@ -786,7 +911,6 @@ function generate2TP() {
     const endDate = periodEndDates[period];
     const startDate = `${year}-01-01`;
 
-    // Фильтруем: нарастающий итог с 01.01 по конец периода
     const filtered = allRecords.filter(r => 
         r.year === year && 
         r.date >= startDate && 
@@ -795,20 +919,14 @@ function generate2TP() {
         (filterSes === 'all' || r.sesName === filterSes)
     );
 
-    // Группируем по коду ФККО
+    console.log('📑 Записей для 2-ТП:', filtered.length);
+
     const grouped = {};
     filtered.forEach(r => {
         if (!grouped[r.wasteCode]) {
             grouped[r.wasteCode] = {
-                name: r.wasteTypeName,
-                code: r.wasteCode,
-                class: r.wasteClass,
-                formed: 0,
-                utilized: 0,       // использовано
-                neutralized: 0,    // обезврежено
-                stored: 0,         // хранится
-                buried: 0,         // захоронено
-                transferred: 0     // передано
+                name: r.wasteTypeName, code: r.wasteCode, class: r.wasteClass,
+                formed: 0, utilized: 0, neutralized: 0, stored: 0, buried: 0, transferred: 0
             };
         }
         if (r.operation === 'formation') grouped[r.wasteCode].formed += r.amount;
@@ -817,111 +935,79 @@ function generate2TP() {
 
     current2TPData = Object.values(grouped).sort((a, b) => a.code.localeCompare(b.code));
 
-    // Рендер таблицы
     let html = `<h3>Форма 2-ТП (отходы)</h3>`;
-    html += `<p style="font-size:13px;color:#666;">` +
-            `Отчётный период: <strong>${getPeriodName(period)} ${year} г.</strong> (нарастающий итог с 01.01.${year} по ${endDate})<br>` +
-            `СЭС: ${filterSes === 'all' ? 'Все объекты' : filterSes}</p>`;
+    html += `<p style="font-size:13px;color:#666;">Период: <strong>${getPeriodName(period)} ${year} г.</strong> (с 01.01 по ${endDate})</p>`;
     html += '<div class="report-table-wrapper"><table class="tp-table"><thead><tr>';
-    html += '<th>Код ФККО</th><th>Наименование отхода</th><th>Класс</th>';
+    html += '<th>Код ФККО</th><th>Наименование</th><th>Класс</th>';
     html += '<th>Образовано</th><th>Использовано</th><th>Обезврежено</th>';
     html += '<th>Хранится</th><th>Захоронено</th><th>Передано</th><th>Остаток</th>';
     html += '</tr></thead><tbody>';
 
-    let totalFormed = 0, totalUtilized = 0, totalNeutralized = 0;
-    let totalStored = 0, totalBuried = 0, totalTransferred = 0;
+    let totalFormed = 0, totalTransferred = 0;
 
     current2TPData.forEach(r => {
-        const remainder = r.formed - r.utilized - r.neutralized - r.stored - r.buried - r.transferred;
+        const remainder = r.formed - r.transferred;
         totalFormed += r.formed;
-        totalUtilized += r.utilized;
-        totalNeutralized += r.neutralized;
-        totalStored += r.stored;
-        totalBuried += r.buried;
         totalTransferred += r.transferred;
 
-        // Подсветка если остаток отрицательный (аномалия)
-        const rowClass = remainder < 0 ? 'over-limit' : '';
-
-        html += `<tr class="${rowClass}">`;
-        html += `<td>${r.code}</td>`;
-        html += `<td class="name-cell">${r.name}</td>`;
-        html += `<td>${r.class}</td>`;
+        html += `<tr><td>${r.code}</td><td class="name-cell">${r.name}</td><td>${r.class}</td>`;
         html += `<td class="number">${r.formed.toFixed(4)}</td>`;
         html += `<td class="number">${r.utilized.toFixed(4)}</td>`;
         html += `<td class="number">${r.neutralized.toFixed(4)}</td>`;
         html += `<td class="number">${r.stored.toFixed(4)}</td>`;
         html += `<td class="number">${r.buried.toFixed(4)}</td>`;
         html += `<td class="number">${r.transferred.toFixed(4)}</td>`;
-        html += `<td class="number"><strong>${remainder.toFixed(4)}</strong></td>`;
-        html += `</tr>`;
+        html += `<td class="number"><strong>${remainder.toFixed(4)}</strong></td></tr>`;
     });
 
-    const totalRemainder = totalFormed - totalUtilized - totalNeutralized - totalStored - totalBuried - totalTransferred;
-
-    html += `<tr class="total-row">`;
-    html += `<td colspan="3">ИТОГО</td>`;
+    html += `<tr class="total-row"><td colspan="3">ИТОГО</td>`;
     html += `<td class="number">${totalFormed.toFixed(4)}</td>`;
-    html += `<td class="number">${totalUtilized.toFixed(4)}</td>`;
-    html += `<td class="number">${totalNeutralized.toFixed(4)}</td>`;
-    html += `<td class="number">${totalStored.toFixed(4)}</td>`;
-    html += `<td class="number">${totalBuried.toFixed(4)}</td>`;
+    html += `<td class="number">0.0000</td><td class="number">0.0000</td>`;
+    html += `<td class="number">0.0000</td><td class="number">0.0000</td>`;
     html += `<td class="number">${totalTransferred.toFixed(4)}</td>`;
-    html += `<td class="number">${totalRemainder.toFixed(4)}</td>`;
-    html += `</tr>`;
+    html += `<td class="number">${(totalFormed - totalTransferred).toFixed(4)}</td></tr>`;
     html += '</tbody></table></div>';
 
-    html += `<p style="font-size:12px;color:#666;margin-top:12px;">` +
-            `ℹ️ Все значения в тоннах с точностью до 4 знаков после запятой (согласно п.12 Приказа №227 для масс &lt; 0,001 т).<br>` +
-            `Остаток = Образовано − Использовано − Обезврежено − Хранится − Захоронено − Передано</p>`;
-
-    document.getElementById('tp2-content').innerHTML = html;
+    tp2Content.innerHTML = html;
+    console.log('✅ Форма 2-ТП сгенерирована');
 }
 
 function getPeriodName(period) {
-    const names = {
-        'year': 'год', 'q2': '1 квартал', 'q3': 'полугодие', 'q4': '9 месяцев'
-    };
+    const names = { 'year': 'год', 'q2': '1 квартал', 'q3': 'полугодие', 'q4': '9 месяцев' };
     return names[period];
 }
 
 function export2TP() {
-    if (current2TPData.length === 0) {
+    if (!current2TPData || current2TPData.length === 0) {
         alert('Сначала нажмите "🔄 Сформировать"');
         return;
     }
 
     const year = document.getElementById('tp-year').value;
     const period = document.getElementById('tp-period').value;
-    const filterSes = document.getElementById('tp-ses').value;
 
-    const exportData = current2TPData.map(r => {
-        const remainder = r.formed - r.utilized - r.neutralized - r.stored - r.buried - r.transferred;
-        return {
-            'Код ФККО': r.code,
-            'Наименование отхода': r.name,
-            'Класс опасности': r.class,
-            'Образовано (т)': Number(r.formed.toFixed(4)),
-            'Использовано (т)': Number(r.utilized.toFixed(4)),
-            'Обезврежено (т)': Number(r.neutralized.toFixed(4)),
-            'Хранится (т)': Number(r.stored.toFixed(4)),
-            'Захоронено (т)': Number(r.buried.toFixed(4)),
-            'Передано (т)': Number(r.transferred.toFixed(4)),
-            'Остаток (т)': Number(remainder.toFixed(4))
-        };
-    });
+    const exportData = current2TPData.map(r => ({
+        'Код ФККО': r.code,
+        'Наименование': r.name,
+        'Класс': r.class,
+        'Образовано': Number(r.formed.toFixed(4)),
+        'Использовано': Number(r.utilized.toFixed(4)),
+        'Обезврежено': Number(r.neutralized.toFixed(4)),
+        'Хранится': Number(r.stored.toFixed(4)),
+        'Захоронено': Number(r.buried.toFixed(4)),
+        'Передано': Number(r.transferred.toFixed(4)),
+        'Остаток': Number((r.formed - r.transferred).toFixed(4))
+    }));
 
     const ws = XLSX.utils.json_to_sheet(exportData);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, '2-ТП отходы');
-    ws['!cols'] = [
-        {wch:20}, {wch:45}, {wch:8}, {wch:14}, {wch:14}, 
-        {wch:14}, {wch:12}, {wch:14}, {wch:14}, {wch:14}
-    ];
+    XLSX.utils.book_append_sheet(wb, ws, '2-ТП');
+    ws['!cols'] = [{wch:20}, {wch:45}, {wch:8}, {wch:14}, {wch:14}, {wch:14}, {wch:12}, {wch:14}, {wch:14}, {wch:14}];
 
-    const filename = `2-ТП_отходы_${getPeriodName(period)}_${year}_${filterSes === 'all' ? 'все_СЭС' : 'СЭС'}.xlsx`;
-    XLSX.writeFile(wb, filename);
+    XLSX.writeFile(wb, `2-ТП_${getPeriodName(period)}_${year}.xlsx`);
 }
+
+let current2TPData = [];
 
 // ============================================
 // ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
@@ -953,44 +1039,18 @@ function fillSelect(selectId, items, preselect = null, addAll = false) {
             option.value = item;
             option.textContent = item;
         }
-        if (preselect && item === preselect) {
-            option.selected = true;
-        }
+        if (preselect && item === preselect) option.selected = true;
         select.appendChild(option);
     });
 }
 
-// Оффлайн-статус
 function updateOnlineStatus() {
     const status = document.getElementById('status');
     if (navigator.onLine) {
         status.textContent = '● Онлайн';
         status.style.background = 'rgba(255,255,255,0.2)';
     } else {
-        status.textContent = '○ Оффлайн (локально)';
+        status.textContent = '○ Оффлайн';
         status.style.background = '#f57c00';
     }
 }
-window.addEventListener('online', updateOnlineStatus);
-window.addEventListener('offline', updateOnlineStatus);
-
-// Service Worker
-if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js')
-        .then(() => console.log('✅ SW registered'))
-        .catch(err => console.error('SW error:', err));
-}
-
-// ============================================
-// ЗАПУСК
-// ============================================
-
-(async function startApp() {
-    try {
-        await initDB();
-        updateOnlineStatus();
-        await autoLogin();
-    } catch (e) {
-        console.error('Ошибка запуска:', e);
-    }
-})();
