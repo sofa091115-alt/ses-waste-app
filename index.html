@@ -7,48 +7,192 @@
     <link rel="stylesheet" href="styles.css">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#2e7d32">
+    <!-- SheetJS для экспорта в Excel -->
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
 </head>
 <body>
-    <header>
-        <h1>🌞 Учёт отходов СЭС</h1>
-        <div id="status">● Онлайн</div>
-    </header>
-
-    <main>
-        <section id="form-section">
-            <h2>Зафиксировать образование отхода</h2>
-            <form id="waste-form">
-                <label>СЭС:</label>
-                <select id="ses-name" required>
-                    <option value="">-- Выберите СЭС --</option>
+    <!-- ЭКРАН ВХОДА -->
+    <div id="login-screen">
+        <div class="login-box">
+            <h1>🌞 Учёт отходов СЭС</h1>
+            <p>Единый цифровой контур</p>
+            <form id="login-form">
+                <label>Логин:</label>
+                <input type="text" id="login-user" required placeholder="ivanov">
+                <label>Роль:</label>
+                <select id="login-role" required>
+                    <option value="ses-head">Начальник СЭС</option>
+                    <option value="ecologist">Эколог</option>
+                    <option value="pb-head">Начальник ПБ</option>
                 </select>
-
-                <label>Вид отхода:</label>
-                <select id="waste-type" required>
-                    <option value="">-- Выберите вид отхода --</option>
-                </select>
-
-                <label>Количество (тонн):</label>
-                <input type="number" id="waste-amount" step="0.001" min="0" required placeholder="0.000">
-
-                <label>Дата образования:</label>
-                <input type="date" id="waste-date" required>
-
-                <label>Площадка накопления:</label>
-                <input type="text" id="waste-place" placeholder="Например: Площадка №1">
-
-                <label>Комментарий:</label>
-                <textarea id="waste-comment" rows="2" placeholder="Необязательно"></textarea>
-
-                <button type="submit">💾 Сохранить</button>
+                <label>Закреплённая СЭС:</label>
+                <select id="login-ses"></select>
+                <button type="submit">Войти</button>
             </form>
-        </section>
+            <p class="hint">Для теста: любой логин, любая роль</p>
+        </div>
+    </div>
 
-        <section id="list-section">
-            <h2>Журнал операций (<span id="count">0</span> записей)</h2>
-            <div id="waste-list"></div>
-        </section>
-    </main>
+    <!-- ОСНОВНОЕ ПРИЛОЖЕНИЕ -->
+    <div id="app-screen" style="display:none;">
+        <header>
+            <div>
+                <h1>🌞 Учёт отходов СЭС</h1>
+                <div id="user-info"></div>
+            </div>
+            <div id="status">● Онлайн</div>
+        </header>
+
+        <nav class="tabs">
+            <button class="tab-btn active" data-tab="form">📝 Учёт</button>
+            <button class="tab-btn" data-tab="list">📋 Журнал</button>
+            <button class="tab-btn" data-tab="limits" id="tab-limits">⚠️ Лимиты</button>
+            <button class="tab-btn" data-tab="reports" id="tab-reports">📊 Отчёты №227</button>
+            <button class="tab-btn" data-tab="2tp" id="tab-2tp">📑 2-ТП</button>
+            <button class="tab-btn" data-tab="admin" id="tab-admin">⚙️ Лимиты/Польз.</button>
+            <button class="tab-btn logout-btn" id="logout-btn">🚪 Выход</button>
+        </nav>
+
+        <main>
+            <!-- ВКЛАДКА: ФОРМА УЧЁТА -->
+            <section id="tab-form" class="tab-content active">
+                <h2>Зафиксировать операцию</h2>
+                <form id="waste-form">
+                    <label>Операция:</label>
+                    <select id="operation-type" required>
+                        <option value="formation">📦 Образование отхода</option>
+                        <option value="transfer">🚚 Передача подрядчику</option>
+                        <option value="received">📥 Получение от других лиц</option>
+                    </select>
+
+                    <label>СЭС (объект НВОС):</label>
+                    <select id="ses-name" required></select>
+
+                    <label>Вид отхода:</label>
+                    <select id="waste-type" required></select>
+
+                    <label>Количество (тонн, до 4 знаков):</label>
+                    <input type="number" id="waste-amount" step="0.0001" min="0" required placeholder="0.0000">
+
+                    <label>Дата операции:</label>
+                    <input type="date" id="waste-date" required>
+
+                    <label>Площадка накопления / Подрядчик:</label>
+                    <input type="text" id="waste-place" placeholder="Например: Площадка №1 или ООО ЭкоСервис">
+
+                    <label>Документ-основание (№ ТТН, акта):</label>
+                    <input type="text" id="waste-doc" placeholder="Необязательно">
+
+                    <label>Комментарий:</label>
+                    <textarea id="waste-comment" rows="2"></textarea>
+
+                    <button type="submit">💾 Сохранить</button>
+                </form>
+                <div id="limit-warning" class="warning-box" style="display:none;"></div>
+            </section>
+
+            <!-- ВКЛАДКА: ЖУРНАЛ -->
+            <section id="tab-list" class="tab-content">
+                <h2>Журнал операций (<span id="count">0</span> записей)</h2>
+                <div class="filters">
+                    <select id="filter-ses">
+                        <option value="">Все СЭС</option>
+                    </select>
+                    <select id="filter-year">
+                        <option value="2026">2026</option>
+                        <option value="2025">2025</option>
+                    </select>
+                    <button id="export-excel" class="btn-secondary">📥 Скачать Excel</button>
+                </div>
+                <div id="waste-list"></div>
+            </section>
+
+            <!-- ВКЛАДКА: ЛИМИТЫ (дашборд) -->
+            <section id="tab-limits" class="tab-content">
+                <h2>Контроль лимитов НООЛР</h2>
+                <div class="period-selector">
+                    <label>Отчётный год:</label>
+                    <select id="limits-year">
+                        <option value="2026">2026</option>
+                        <option value="2025">2025</option>
+                    </select>
+                </div>
+                <div id="limits-dashboard"></div>
+            </section>
+
+            <!-- ВКЛАДКА: ОТЧЁТЫ №227 -->
+            <section id="tab-reports" class="tab-content">
+                <h2>Отчёты по Приказу Минприроды №227</h2>
+                <div class="period-selector">
+                    <label>Год:</label>
+                    <select id="report-year">
+                        <option value="2026">2026</option>
+                        <option value="2025">2025</option>
+                    </select>
+                </div>
+                <div class="report-buttons">
+                    <button class="btn-report" data-report="app1">📄 Приложение №1 — Перечень видов отходов</button>
+                    <button class="btn-report" data-report="app2">📄 Приложение №2 — Обобщённые данные</button>
+                    <button class="btn-report" data-report="app3">📄 Приложение №3 — Переданные отходы</button>
+                    <button class="btn-report" data-report="app4">📄 Приложение №4 — Полученные отходы</button>
+                </div>
+                <div id="report-content"></div>
+            </section>
+
+            <!-- ВКЛАДКА: 2-ТП -->
+            <section id="tab-2tp" class="tab-content">
+                <h2>Форма 2-ТП (отходы)</h2>
+                <div class="report-controls">
+                    <label>Отчётный год:</label>
+                    <select id="tp-year">
+                        <option value="2026">2026</option>
+                        <option value="2025">2025</option>
+                    </select>
+                    <label>Период (нарастающий итог):</label>
+                    <select id="tp-period">
+                        <option value="year">За год (01.01 – 31.12)</option>
+                        <option value="q4">9 месяцев (01.01 – 30.09)</option>
+                        <option value="q3">Полугодие (01.01 – 30.06)</option>
+                        <option value="q2">1 квартал (01.01 – 31.03)</option>
+                    </select>
+                    <label>СЭС:</label>
+                    <select id="tp-ses">
+                        <option value="all">Все СЭС</option>
+                    </select>
+                    <button id="generate-2tp" class="btn-secondary">🔄 Сформировать</button>
+                    <button id="export-2tp" class="btn-secondary">📥 Скачать Excel</button>
+                </div>
+                <div id="tp2-content"></div>
+            </section>
+
+            <!-- ВКЛАДКА: АДМИН -->
+            <section id="tab-admin" class="tab-content">
+                <h2>Управление лимитами НООЛР</h2>
+                <div class="admin-section">
+                    <h3>Установить / изменить лимит</h3>
+                    <form id="set-limit-form">
+                        <label>СЭС:</label>
+                        <select id="limit-ses" required></select>
+                        <label>Класс опасности:</label>
+                        <select id="limit-class" required>
+                            <option value="1">I класс (чрезвычайно опасные)</option>
+                            <option value="2">II класс (высокоопасные)</option>
+                            <option value="3">III класс (умеренно опасные)</option>
+                            <option value="4">IV класс (малоопасные)</option>
+                            <option value="5">V класс (практически неопасные)</option>
+                        </select>
+                        <label>Лимит размещения (тонн/год):</label>
+                        <input type="number" id="limit-value" step="0.0001" placeholder="Например: 1.5000" required>
+                        <button type="submit">💾 Сохранить лимит</button>
+                    </form>
+                </div>
+                <div class="admin-section">
+                    <h3>Существующие лимиты</h3>
+                    <div id="limits-list-admin"></div>
+                </div>
+            </section>
+        </main>
+    </div>
 
     <script src="app.js"></script>
 </body>
